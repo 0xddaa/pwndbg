@@ -13,7 +13,6 @@ import pwndbg.commands.telescope
 from pwndbg.color import message
 from pwndbg.commands import CommandCategory
 
-peda = PEDA()
 
 @pwndbg.commands.Command("Gets the current file.", category=CommandCategory.MISC)
 @pwndbg.commands.OnlyWhenRunning
