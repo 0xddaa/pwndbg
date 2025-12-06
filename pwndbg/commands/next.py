@@ -1,125 +1,204 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
 """
 Stepping until an event occurs
 """
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
-from __future__ import unicode_literals
 
-import gdb
+from __future__ import annotations
 
+import argparse
+
+import pwndbg.aglib.next
 import pwndbg.commands
-import pwndbg.next
+from pwndbg.commands import CommandCategory
 
 
-@pwndbg.commands.Command
-@pwndbg.commands.OnlyWhenRunning
-def nextjmp(*args):
-    """Breaks at the next jump instruction"""
-    if pwndbg.next.break_next_branch():
+async def _nextjmp(ec: pwndbg.dbg_mod.ExecutionController):
+    """
+    Execution controller for the `nextjmp` command.
+    """
+
+    if await pwndbg.aglib.next.break_next_branch(ec):
         pwndbg.commands.context.context()
 
 
-@pwndbg.commands.Command
+@pwndbg.commands.Command(
+    "Breaks at the next jump instruction.", aliases=["nextjump"], category=CommandCategory.NEXT
+)
 @pwndbg.commands.OnlyWhenRunning
-def nextjump(*args):
+def nextjmp() -> None:
     """Breaks at the next jump instruction"""
-    nextjmp(*args)
+
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_nextjmp)
 
 
-@pwndbg.commands.Command
+parser = argparse.ArgumentParser(description="Breaks at the next call instruction.")
+parser.add_argument(
+    "symbol_regex",
+    type=str,
+    default=None,
+    nargs="?",
+    help="A regex matching the name of next symbol to be broken on before calling.",
+)
+
+
+@pwndbg.commands.Command(parser, category=CommandCategory.NEXT)
 @pwndbg.commands.OnlyWhenRunning
-def nextcall(*args):
+def nextcall(symbol_regex=None) -> None:
     """Breaks at the next call instruction"""
-    if pwndbg.next.break_next_call(*args):
+
+    async def ctrl(ec: pwndbg.dbg_mod.ExecutionController):
+        if await pwndbg.aglib.next.break_next_call(ec, symbol_regex):
+            pwndbg.commands.context.context()
+
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(ctrl)
+
+
+async def _nextret(ec: pwndbg.dbg_mod.ExecutionController):
+    """
+    Execution controller for the `nextret` command.
+    """
+    if await pwndbg.aglib.next.break_next_ret(ec):
         pwndbg.commands.context.context()
 
 
-@pwndbg.commands.Command
+@pwndbg.commands.Command("Breaks at next return-like instruction.", category=CommandCategory.NEXT)
 @pwndbg.commands.OnlyWhenRunning
-def nextret(*args):
+def nextret() -> None:
     """Breaks at next return-like instruction"""
-    if pwndbg.next.break_next_ret():
-        pwndbg.commands.context.context()
+
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_nextret)
 
 
-@pwndbg.commands.Command
-@pwndbg.commands.OnlyWhenRunning
-def stepret(*args):
-    """Breaks at next return-like instruction by 'stepping' to it"""
-    while pwndbg.proc.alive and not pwndbg.next.break_next_ret() and pwndbg.next.break_next_branch():
+async def _stepret(ec: pwndbg.dbg_mod.ExecutionController):
+    """
+    Execution controller for the `stepret` command.
+    """
+    while (
+        pwndbg.aglib.proc.alive
+        and not (await pwndbg.aglib.next.break_next_ret(ec))
+        and (await pwndbg.aglib.next.break_next_branch(ec))
+    ):
         # Here we are e.g. on a CALL instruction (temporarily breakpointed by `break_next_branch`)
         # We need to step so that we take this branch instead of ignoring it
-        gdb.execute('si')
+        await ec.single_step()
         continue
 
-    if pwndbg.proc.alive:
-        pwndbg.commands.context.context()
 
-
-@pwndbg.commands.Command
+@pwndbg.commands.Command(
+    "Breaks at next return-like instruction by 'stepping' to it.", category=CommandCategory.NEXT
+)
 @pwndbg.commands.OnlyWhenRunning
-def nextproginstr(*args):
-    """Breaks at the next instruction that belongs to the running program"""
-    if pwndbg.next.break_on_program_code():
-        pwndbg.commands.context.context()
+def stepret() -> None:
+    """Breaks at next return-like instruction by 'stepping' to it"""
+
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_stepret)
 
 
-@pwndbg.commands.Command
+async def _nextproginstr(ec: pwndbg.dbg_mod.ExecutionController):
+    """
+    Execution controller for the `nextproginstr` command.
+    """
+    await pwndbg.aglib.next.break_on_program_code(ec)
+
+
+@pwndbg.commands.Command(
+    "Breaks at the next instruction that belongs to the running program.",
+    category=CommandCategory.NEXT,
+)
 @pwndbg.commands.OnlyWhenRunning
-def stepover(*args):
+def nextproginstr() -> None:
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_nextproginstr)
+
+
+parser = argparse.ArgumentParser(description="Breaks on the instruction after this one.")
+parser.add_argument("addr", type=int, default=None, nargs="?", help="The address to break after.")
+
+
+@pwndbg.commands.Command(parser, aliases=["so"], category=CommandCategory.NEXT)
+@pwndbg.commands.OnlyWhenRunning
+def stepover(addr=None) -> None:
     """Sets a breakpoint on the instruction after this one"""
-    pwndbg.next.break_on_next(*args)
+
+    async def _stepover(ec: pwndbg.dbg_mod.ExecutionController):
+        """
+        Execution controller for the `stepover` command.
+        """
+        await pwndbg.aglib.next.break_on_next(ec, addr)
+
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_stepover)
 
 
-@pwndbg.commands.Command
-@pwndbg.commands.OnlyWhenRunning
-def so(*args):
-    """Alias for stepover"""
-    stepover(*args)
-
-
-@pwndbg.commands.Command
-@pwndbg.commands.OnlyWhenRunning
-def nextsyscall(*args):
+async def _nextsyscall(ec: pwndbg.dbg_mod.ExecutionController):
     """
-    Breaks at the next syscall not taking branches.
+    Execution controller for the `nextsyscall` command
     """
-    while pwndbg.proc.alive and not pwndbg.next.break_next_interrupt() and pwndbg.next.break_next_branch():
+    while (
+        pwndbg.aglib.proc.alive
+        and not (await pwndbg.aglib.next.break_next_interrupt(ec))
+        and (await pwndbg.aglib.next.break_next_branch(ec))
+    ):
         continue
 
-    if pwndbg.proc.alive:
-        pwndbg.commands.context.context()
 
-
-@pwndbg.commands.Command
+@pwndbg.commands.Command(
+    "Breaks at the next syscall not taking branches.",
+    aliases=["nextsc"],
+    category=CommandCategory.NEXT,
+)
 @pwndbg.commands.OnlyWhenRunning
-def nextsc(*args):
+def nextsyscall() -> None:
     """
     Breaks at the next syscall not taking branches.
     """
-    nextsyscall(*args)
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_nextsyscall)
 
 
-@pwndbg.commands.Command
+async def _stepsyscall(ec: pwndbg.dbg_mod.ExecutionController):
+    """
+    Execution controller for the `stepsyscall` command.
+    """
+
+    while (
+        pwndbg.aglib.proc.alive
+        and not (await pwndbg.aglib.next.break_next_interrupt(ec, honor_current_branch=True))
+        and (await pwndbg.aglib.next.break_next_branch(ec, including_current=True))
+    ):
+        # Here we are e.g. on a CALL instruction (temporarily breakpointed by `break_next_branch`)
+        # We need to step so that we take this branch instead of ignoring it
+        await ec.single_step()
+        continue
+
+
+@pwndbg.commands.Command(
+    "Breaks at the next syscall by taking branches.",
+    aliases=["stepsc"],
+    category=CommandCategory.NEXT,
+)
 @pwndbg.commands.OnlyWhenRunning
-def stepsyscall(*args):
+def stepsyscall() -> None:
     """
     Breaks at the next syscall by taking branches.
     """
-    while pwndbg.proc.alive and not pwndbg.next.break_next_interrupt() and pwndbg.next.break_next_branch():
-        # Here we are e.g. on a CALL instruction (temporarily breakpointed by `break_next_branch`)
-        # We need to step so that we take this branch instead of ignoring it
-        gdb.execute('si')
-        continue
 
-    if pwndbg.proc.alive:
-        pwndbg.commands.context.context()
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(_stepsyscall)
 
 
-@pwndbg.commands.Command
+parser = argparse.ArgumentParser(description="Breaks on the next matching instruction.")
+parser.add_argument("mnemonic", type=str, help="The mnemonic of the instruction")
+parser.add_argument(
+    "op_str",
+    type=str,
+    nargs="*",
+    help="The operands of the instruction",
+)
+
+
+@pwndbg.commands.Command(parser, category=CommandCategory.NEXT)
 @pwndbg.commands.OnlyWhenRunning
-def stepsc(*args):
-    stepsyscall(*args)
+def stepuntilasm(mnemonic, op_str) -> None:
+    if len(op_str) == 0:
+        op_str = None
+
+    async def ctrl(ec: pwndbg.dbg_mod.ExecutionController):
+        await pwndbg.aglib.next.break_on_next_matching_instruction(ec, mnemonic, op_str)
+
+    pwndbg.dbg.selected_inferior().dispatch_execution_controller(ctrl)

@@ -1,22 +1,18 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
-from __future__ import unicode_literals
+from __future__ import annotations
 
-import gdb
-import six
+import argparse
 
+import pwndbg
+import pwndbg.aglib.memory
 import pwndbg.commands
-import pwndbg.memory
+from pwndbg.commands import CommandCategory
 
 
 def xor_memory(address, key, count):
     """
     Helper function for xorring memory in gdb
     """
-    mem = pwndbg.memory.read(address, count, partial=True)
+    mem = pwndbg.aglib.memory.read(address, count, partial=True)
 
     for index, byte in enumerate(mem):
         key_index = index % len(key)
@@ -24,42 +20,31 @@ def xor_memory(address, key, count):
 
     return mem
 
-@pwndbg.commands.Command
+
+parser = argparse.ArgumentParser(description="XOR `count` bytes at `address` with the key `key`.")
+parser.add_argument(
+    "address", type=pwndbg.commands.sloppy_gdb_parse, help="The address to start xoring at."
+)
+parser.add_argument("key", type=str, help="The key to use.")
+parser.add_argument("count", type=int, help="The number of bytes to xor.")
+
+
+@pwndbg.commands.Command(parser, category=CommandCategory.MEMORY)
 @pwndbg.commands.OnlyWhenRunning
-def xor(address, key, count):
-    '''xor(address, key, count)
-
-    XOR ``count`` bytes at ``address`` with the key ``key``.
-    '''
-    if not isinstance(address, six.integer_types):
-        try:
-            address = int(address, 0)
-        except ValueError:
-            print('Invalid address %s' % address)
-            return
-
+def xor(address, key, count) -> None:
     try:
         xorred_memory = xor_memory(address, key, count)
-        pwndbg.memory.write(address, xorred_memory)
-    except gdb.error as e:
+        pwndbg.aglib.memory.write(address, xorred_memory)
+    except pwndbg.dbg_mod.Error as e:
         print(e)
 
-@pwndbg.commands.Command
+
+parser = argparse.ArgumentParser(description="Memfrobs a region of memory (xor with '*').")
+parser.add_argument("address", type=int, help="The address to start xoring at.")
+parser.add_argument("count", type=int, help="The number of bytes to xor.")
+
+
+@pwndbg.commands.Command(parser, category=CommandCategory.MEMORY)
 @pwndbg.commands.OnlyWhenRunning
 def memfrob(address, count):
-    '''memfrob(address, count)
-
-    Run the memfrob command on a region of memory
-    '''
-    if not isinstance(address, six.integer_types):
-        try:
-            address = int(address, 0)
-        except ValueError:
-            print('Invalid address %s' % address)
-            return
-
-    try:
-        xorred_memory = xor_memory(address, '*', count)
-        pwndbg.memory.write(address, xorred_memory)
-    except gdb.error as e:
-        print(e)
+    return xor(address, "*", count)

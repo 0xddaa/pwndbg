@@ -1,39 +1,35 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
-from __future__ import unicode_literals
+from __future__ import annotations
 
-import pwndbg.arch
+import argparse
+
+import pwndbg.aglib.arch
+import pwndbg.aglib.proc
+import pwndbg.aglib.regs
 import pwndbg.commands
-import pwndbg.regs
 from pwndbg.color import context
-from pwndbg.color import message
+from pwndbg.commands import CommandCategory
+
+parser = argparse.ArgumentParser(description="Print out ARM CPSR or xPSR register.")
+
+parser.add_argument(
+    "cpsr_value", help="Parse the given CPSR value instead of the actual one.", nargs="?", type=int
+)
 
 
-@pwndbg.commands.ArgparsedCommand('Print out ARM CPSR register')
+@pwndbg.commands.Command(
+    parser,
+    aliases=["xpsr", "pstate"],
+    category=CommandCategory.REGISTER,
+)
+@pwndbg.aglib.proc.OnlyWithArch(["arm", "armcm", "aarch64"])
 @pwndbg.commands.OnlyWhenRunning
-def cpsr():
-    if pwndbg.arch.current != 'arm':
-        print(message.warn("This is only available on ARM"))
-        return
+def cpsr(cpsr_value=None) -> None:
+    reg = "xpsr" if pwndbg.aglib.arch.name == "armcm" else "cpsr"
+    reg_flags = pwndbg.aglib.regs.flags[reg]
 
-    cpsr = pwndbg.regs.cpsr
+    if cpsr_value is not None:
+        reg_val = cpsr_value
+    else:
+        reg_val = getattr(pwndbg.aglib.regs, reg)
 
-    N = cpsr & (1 << 31)
-    Z = cpsr & (1 << 30)
-    C = cpsr & (1 << 29)
-    V = cpsr & (1 << 28)
-    T = cpsr & (1 << 5)
-
-    result = [
-        context.flag_set('N') if N else context.flag_unset('n'),
-        context.flag_set('Z') if Z else context.flag_unset('z'),
-        context.flag_set('C') if C else context.flag_unset('c'),
-        context.flag_set('V') if V else context.flag_unset('v'),
-        context.flag_set('T') if T else context.flag_unset('t')
-    ]
-
-    print('CPSR %s %s %s %s' % (context.flag_value('%#x' % cpsr),
-          context.flag_bracket('['), ' '.join(result), context.flag_bracket(']')))
+    print(f"{reg} {context.format_flags(reg_val, reg_flags)}")

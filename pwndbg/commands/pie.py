@@ -1,48 +1,26 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
-from __future__ import unicode_literals
+from __future__ import annotations
 
 import argparse
-import os
 
-import gdb
-
+import pwndbg.aglib.vmmap
 import pwndbg.auxv
 import pwndbg.commands
-import pwndbg.vmmap
+from pwndbg.color import message
+from pwndbg.commands import CommandCategory
 
-
-def get_exe_name():
-    """
-    Returns exe name, tries AUXV first which should work fine on both
-    local and remote (gdbserver, qemu gdbserver) targets.
-
-    If the value is somehow not present in AUXV, we just fallback to
-    local exe filepath.
-
-    NOTE: This might be wrong for remote targets.
-    """
-    path = pwndbg.auxv.get().get('AT_EXECFN')
-
-    if path is not None:
-        # We normalize the path as `AT_EXECFN` might contain e.g. './a.out'
-        # so matching it against Page.objfile later on will be wrong;
-        # We want just 'a.out'
-        return os.path.normpath(path)
-
-    return pwndbg.proc.exe
+if pwndbg.dbg.is_gdblib_available():
+    import gdb
 
 
 def translate_addr(offset, module):
     mod_filter = lambda page: module in page.objfile
-    pages = list(filter(mod_filter, pwndbg.vmmap.get()))
+    pages = list(filter(mod_filter, pwndbg.aglib.vmmap.get()))
 
     if not pages:
-        print('There are no memory pages in `vmmap` '
-              'for specified address=0x%x and module=%s' % (offset, module))
+        print(
+            "There are no memory pages in `vmmap` "
+            "for specified address=0x%x and module=%s" % (offset, module)
+        )
         return
 
     first_page = min(pages, key=lambda page: page.vaddr)
@@ -50,8 +28,10 @@ def translate_addr(offset, module):
     addr = first_page.vaddr + offset
 
     if not any(addr in p for p in pages):
-        print('Offset 0x%x rebased to module %s as 0x%x is beyond module\'s '
-              'memory pages:' % (offset, module, addr))
+        print(
+            "Offset 0x%x rebased to module %s as 0x%x is beyond module's "
+            "memory pages:" % (offset, module, addr)
+        )
         for p in pages:
             print(p)
         return
@@ -59,48 +39,55 @@ def translate_addr(offset, module):
     return addr
 
 
-parser = argparse.ArgumentParser()
-parser.description = 'Calculate VA of RVA from PIE base.'
-parser.add_argument('offset', nargs='?', default=0,
-                    help='Offset from PIE base.')
-parser.add_argument('module', type=str, nargs='?', default='',
-                    help='Module to choose as base. Defaults to the target executable.')
+parser = argparse.ArgumentParser(description="Calculate VA of RVA from PIE base.")
+parser.add_argument("offset", nargs="?", default=0, help="Offset from PIE base.")
+parser.add_argument(
+    "module",
+    type=str,
+    nargs="?",
+    default="",
+    help="Module to choose as base. Defaults to the target executable.",
+)
 
-@pwndbg.commands.ArgparsedCommand(parser)
+
+@pwndbg.commands.Command(parser, category=CommandCategory.LINUX)
 @pwndbg.commands.OnlyWhenRunning
-def piebase(offset=None, module=None):
+def piebase(offset=None, module=None) -> None:
     offset = int(offset)
     if not module:
-        module = get_exe_name()
+        module = pwndbg.aglib.proc.exe
 
     addr = translate_addr(offset, module)
 
     if addr is not None:
-        print('Calculated VA from %s = 0x%x' % (module, addr))
+        print(f"Calculated VA from {module} = 0x{addr:x}")
+    else:
+        print(message.error("Could not calculate VA on current target."))
 
 
-parser = argparse.ArgumentParser()
-parser.description = 'Break at RVA from PIE base.'
-parser.add_argument('offset', nargs='?', default=0,
-                    help='Offset to add.')
-parser.add_argument('module', type=str, nargs='?', default='',
-                    help='Module to choose as base. Defaults to the target executable.')
+if pwndbg.dbg.is_gdblib_available():
+    parser = argparse.ArgumentParser()
+    parser.description = "Break at RVA from PIE base."
+    parser.add_argument("offset", nargs="?", default=0, help="Offset to add.")
+    parser.add_argument(
+        "module",
+        type=str,
+        nargs="?",
+        default="",
+        help="Module to choose as base. Defaults to the target executable.",
+    )
 
-@pwndbg.commands.ArgparsedCommand(parser)
-@pwndbg.commands.OnlyWhenRunning
-def breakrva(offset=None, module=None):
-    offset = int(offset)
-    if not module:
-        module = get_exe_name()
-    addr = translate_addr(offset, module)
+    @pwndbg.commands.Command(parser, aliases=["brva"], category=CommandCategory.BREAKPOINT)
+    @pwndbg.commands.OnlyWhenRunning
+    def breakrva(offset=0, module=None) -> None:
+        offset = int(offset)
+        if not module:
+            module = pwndbg.aglib.proc.exe
 
-    if addr is not None:
-        spec = "*%#x" % (addr)
-        gdb.Breakpoint(spec)
+        addr = translate_addr(offset, module)
 
-
-@pwndbg.commands.QuietSloppyParsedCommand
-@pwndbg.commands.OnlyWhenRunning
-def brva(map):
-    """Alias for breakrva."""
-    return breakrva(map)
+        if addr is not None:
+            spec = "*%#x" % (addr)
+            gdb.Breakpoint(spec)
+        else:
+            print(message.error("Could not determine rebased breakpoint address on current target"))
