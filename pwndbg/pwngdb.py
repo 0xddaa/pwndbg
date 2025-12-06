@@ -16,8 +16,8 @@ import subprocess
 
 import gdb
 
-import pwndbg.arch
-import pwndbg.proc
+import pwndbg.aglib.arch
+import pwndbg.aglib.proc
 import pwndbg.search
 from pwndbg.color import message
 
@@ -28,7 +28,7 @@ def to_int(val):
         return val
 
 def procmap():
-    with open("/proc/{}/maps".format(pwndbg.proc.pid), "r") as maps:
+    with open("/proc/{}/maps".format(pwndbg.aglib.proc.pid), "r") as maps:
         return maps.read()
 
 def get_base(mapname):
@@ -52,7 +52,7 @@ def get_base(mapname):
     return int(addr, 16)
 
 def codeaddr(): # ret (start, end)
-    pat = ".*" + pwndbg.proc.exe
+    pat = ".*" + pwndbg.aglib.proc.exe
     data = re.findall(pat, procmap())
     if not data:
         return (0, 0)
@@ -61,21 +61,6 @@ def codeaddr(): # ret (start, end)
     codeend = data[0].split("-")[1].split()[0]
     gdb.execute("set $code={}".format(hex(int(codebaseaddr, 16))))
     return (int(codebaseaddr, 16), int(codeend, 16))
-
-def gettls():
-    arch = pwndbg.arch.current
-
-    if arch == "i386":
-        vsysaddr = gdb.execute("info functions __kernel_vsyscall", to_string=True).split("\n")[-2].split()[0].strip()
-        value = struct.pack("<L", int(vsysaddr, 16))
-        sysinfo = [address for address in pwndbg.search.search(value)][0]
-        return sysinfo - 0x10
-    elif arch == "x86-64":
-        gdb.execute("call (int)arch_prctl(0x1003, $rsp-8)", to_string=True)
-        data = gdb.execute("x/xg $rsp-8", to_string=True)
-        return int(data.split(":")[1].strip(), 16)
-    else:
-        return -1
 
 def getoff(symbol):
     libc = get_base('libc')
@@ -95,10 +80,10 @@ def getoff(symbol):
             return -1
 
 def iscplus():
-    return "CXX" in subprocess.check_output("readelf -s {}".format(pwndbg.proc.exe), shell=True).decode("utf8")
+    return "CXX" in subprocess.check_output("readelf -s {}".format(pwndbg.aglib.proc.exe), shell=True).decode("utf8")
 
 def searchcall(symbol):
-    procname = pwndbg.proc.exe
+    procname = pwndbg.aglib.proc.exe
     cmd = "objdump -d -M intel {} {}".format("--demangle" if iscplus() else "", procname)
     cmd += "| grep 'call.*{}@plt'".format(symbol)
     try:
@@ -107,5 +92,5 @@ def searchcall(symbol):
         return -1
 
 def ispie():
-    result = subprocess.check_output("readelf -h {}".format(pwndbg.proc.exe), shell=True).decode("utf8")
+    result = subprocess.check_output("readelf -h {}".format(pwndbg.aglib.proc.exe), shell=True).decode("utf8")
     return True if re.search("DYN", result) else False
