@@ -1,42 +1,38 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-from __future__ import absolute_import
-from __future__ import division
-from __future__ import print_function
-from __future__ import unicode_literals
+from __future__ import annotations
 
 import argparse
-import subprocess
 
-import gdb
-
-import pwndbg.arch
+import pwndbg
+import pwndbg.aglib.arch
+import pwndbg.aglib.memory
+import pwndbg.aglib.regs
+import pwndbg.aglib.stack
+import pwndbg.aglib.vmmap
 import pwndbg.color.memory as M
 import pwndbg.commands
-import pwndbg.config
-import pwndbg.memory
-import pwndbg.regs
-import pwndbg.stack
-import pwndbg.vmmap
 import pwndbg.wrappers
+from pwndbg.commands import CommandCategory
+from pwndbg.lib.memory import Page
 
-parser = argparse.ArgumentParser(description='Shows offsets of the specified address to useful other locations')
-parser.add_argument('address', nargs='?', default='$pc',
-                    help='Address to inspect')
+parser = argparse.ArgumentParser(
+    description="Shows offsets of the specified address from various useful locations."
+)
+parser.add_argument("address", nargs="?", default="$pc", help="Address to inspect")
 
-def print_line(name, addr, first, second, op, width = 20):
 
-    print("{} {} = {} {} {:#x}".format(name.rjust(width), M.get(addr),
-        M.get(first) if not isinstance(first, str) else first.ljust(len(hex(addr).rstrip('L'))),
-        op, second,))
+def print_line(name, addr, first, second, op, width=20) -> None:
+    print(
+        f"{name.rjust(width)} {M.get(addr)} = {M.get(first) if not isinstance(first, str) else first.ljust(len(hex(addr).rstrip('L')))} {op} {second:#x}"
+    )
 
-def xinfo_stack(page, addr):
+
+def xinfo_stack(page: Page, addr: int) -> None:
     # If it's a stack address, print offsets to top and bottom of stack, as
-    # well as offsets to current stack and base pointer (if used by debugee)
+    # well as offsets to current stack and base pointer (if used by debuggee)
 
-    sp = pwndbg.regs.sp
-    frame = pwndbg.regs[pwndbg.regs.frame]
-    frame_mapping = pwndbg.vmmap.find(frame)
+    sp = pwndbg.aglib.regs.sp
+    frame = pwndbg.aglib.regs[pwndbg.aglib.regs.frame]
+    frame_mapping = pwndbg.aglib.vmmap.find(frame)
 
     print_line("Stack Top", addr, page.vaddr, addr - page.vaddr, "+")
     print_line("Stack End", addr, page.end, page.end - addr, "-")
@@ -49,68 +45,80 @@ def xinfo_stack(page, addr):
 
     if canary_value is not None:
         all_canaries = list(
-            pwndbg.search.search(pwndbg.arch.pack(canary_value), mappings=pwndbg.stack.stacks.values())
+            pwndbg.search.search(
+                pwndbg.aglib.arch.pack(canary_value), mappings=pwndbg.aglib.stack.get().values()
+            )
         )
         follow_canaries = sorted(filter(lambda a: a > addr, all_canaries))
         if follow_canaries is not None and len(follow_canaries) > 0:
             nxt = follow_canaries[0]
             print_line("Next Stack Canary", addr, nxt, nxt - addr, "-")
 
-def xinfo_mmap_file(page, addr):
+
+def xinfo_mmap_file(page: Page, addr: int) -> None:
     # If it's an address pointing into a memory mapped file, print offsets
     # to beginning of file in memory and on disk
 
     file_name = page.objfile
-    objpages = filter(lambda p: p.objfile == file_name, pwndbg.vmmap.get())
-    first = sorted(objpages, key = lambda p: p.vaddr)[0]
+
+    region_start = pwndbg.aglib.vmmap.addr_region_start(addr)
+    if region_start is None:
+        print("The file is not contiguous in memory.")
+        return
 
     # print offset from ELF base load address
-    rva = addr - first.vaddr
-    print_line("File (Base)", addr, first.vaddr, rva, "+")
+    rva = addr - region_start
+    print_line("File (Base)", addr, region_start, rva, "+")
 
     # find possible LOAD segments that designate memory and file backings
-    containing_loads = [seg for seg in pwndbg.elf.get_containing_segments(file_name, first.vaddr, addr)
-                        if seg['p_type'] == 'PT_LOAD']
+    containing_loads = [
+        seg
+        for seg in pwndbg.aglib.elf.get_containing_segments(file_name, region_start, addr)
+        if seg["p_type"] == "PT_LOAD"
+    ]
 
     for segment in containing_loads:
-        if segment['p_type'] == 'PT_LOAD' and addr < segment['x_vaddr_mem_end']:
-            offset = addr - segment['p_vaddr']
-            print_line('File (Segment)', addr, segment['p_vaddr'], offset, '+')
+        if segment["p_type"] == "PT_LOAD" and addr < segment["x_vaddr_mem_end"]:
+            offset = addr - segment["p_vaddr"]
+            print_line("File (Segment)", addr, segment["p_vaddr"], offset, "+")
             break
 
     for segment in containing_loads:
-        if segment['p_type'] == 'PT_LOAD' and addr < segment['x_vaddr_file_end']:
-            file_offset = segment['p_offset'] + (addr - segment['p_vaddr'])
+        if segment["p_type"] == "PT_LOAD" and addr < segment["x_vaddr_file_end"]:
+            file_offset = segment["p_offset"] + (addr - segment["p_vaddr"])
             print_line("File (Disk)", addr, file_name, file_offset, "+")
             break
     else:
-        print('{} {} = [not file backed]'.format('File (Disk)'.rjust(20), M.get(addr)))
+        print(f"{'File (Disk)'.rjust(20)} {M.get(addr)} = [not file backed]")
 
-    containing_sections = pwndbg.elf.get_containing_sections(file_name, first.vaddr, addr)
+    containing_sections = pwndbg.aglib.elf.get_containing_sections(file_name, region_start, addr)
     if len(containing_sections) > 0:
-        print('\n Containing ELF sections:')
+        print("\n Containing ELF sections:")
         for sec in containing_sections:
-            print_line(sec['x_name'], addr, sec['sh_addr'], addr - sec['sh_addr'], '+')
+            print_line(sec["x_name"], addr, sec["sh_addr"], addr - sec["sh_addr"], "+")
 
 
-def xinfo_default(page, addr):
+def xinfo_default(page: Page, addr: int) -> None:
     # Just print the distance to the beginning of the mapping
     print_line("Mapped Area", addr, page.vaddr, addr - page.vaddr, "+")
 
 
-@pwndbg.commands.ArgparsedCommand(parser)
+@pwndbg.commands.Command(parser, category=CommandCategory.MEMORY)
 @pwndbg.commands.OnlyWhenRunning
-def xinfo(address=None):
+def xinfo(address=None) -> None:
+    address = address.cast(
+        pwndbg.aglib.typeinfo.pvoid
+    )  # Fixes issues with function ptrs (xinfo malloc)
     addr = int(address)
-    addr &= pwndbg.arch.ptrmask
+    addr &= pwndbg.aglib.arch.ptrmask
 
-    page = pwndbg.vmmap.find(addr)
+    page = pwndbg.aglib.vmmap.find(addr)
 
     if page is None:
-        print("\n  Virtual address {:#x} is not mapped.".format(addr))
+        print(f"\n  Virtual address {addr:#x} is not mapped.")
         return
 
-    print("Extended information for virtual address {}:".format(M.get(addr)))
+    print(f"Extended information for virtual address {M.get(addr)}:")
 
     print("\n  Containing mapping:")
     print(M.get(address, text=str(page)))
